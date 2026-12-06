@@ -208,7 +208,11 @@ async function callGemini(parts) {
   };
   let res = await send(true);
   if (res.status === 400) res = await send(false); // tolerate API changes to the optional config fields
-  if (!res.ok) throw new Error(`Gemini HTTP ${res.status}`);
+  if (!res.ok) {
+    let detail = '';
+    try { const e = await res.json(); detail = (e.error && (e.error.message || e.error.status)) || ''; } catch {}
+    throw new Error(`Gemini HTTP ${res.status}${detail ? ': ' + String(detail).slice(0, 240) : ''} [model: ${GEMINI_MODEL}]`);
+  }
   const j = await res.json();
   const text = ((j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || []).map((p) => p.text || '').join('');
   const m = text.match(/\{[\s\S]*\}/);
