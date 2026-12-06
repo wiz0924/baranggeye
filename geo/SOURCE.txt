@@ -1,0 +1,6 @@
+Mandaue City barangay boundaries (27 barangays), simplified.
+Source: faeldon/philippines-json-maps, file latest/geojson/municities/medres/bgysubmuns-municity-731300000.0.01.json
+https://github.com/faeldon/philippines-json-maps
+Original data: Philippine Statistics Authority (PSA), CC BY-IGO.
+Changes: coordinates rounded to 5 decimals, reduced to name/code/polygons.
+Simplified (about 1% of original vertices): approximate near barangay borders.
