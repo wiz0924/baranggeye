@@ -274,3 +274,4 @@ th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line
 .bgychip.out{background:#fff3d6}
 .bento.resident .rhero{min-height:190px;justify-content:space-between}
 .btn.big{padding:14px 22px;font-size:1.05rem}
+.brand-eye img{width:72%;height:72%;object-fit:contain}

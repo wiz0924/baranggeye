@@ -269,7 +269,7 @@ function viewSignup() {
 // Logged-out visitors get a plain cover page only (no stats).
 function viewCover() {
   $app.innerHTML = `<div class="page cover"><section class="tile t-orange cover-tile">
-    <span class="brand-eye big">👁</span>
+    <span class="brand-eye big"><img src="/logo.png" alt="BaranggEye logo"></span>
     <h1>BaranggEye</h1>
     <p class="tag">Making barangays better, one pin at a time.</p>
     <p class="blurb">See a problem on your street? Report it, track it, and verify that it is actually fixed.</p>
