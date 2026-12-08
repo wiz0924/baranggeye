@@ -191,8 +191,12 @@ function aiBudget(uid) {
 }
 
 // One place that talks to Gemini (generateContent REST). Returns the parsed JSON object the model answered with.
-async function callGemini(parts) {
-  const url = `${GEMINI_BASE}/v1beta/models/${encodeURIComponent(GEMINI_MODEL)}:generateContent`;
+// When a model is busy (503/429/5xx), retry it once, then fall back to the next model in GEMINI_FALLBACK_MODELS.
+const GEMINI_MODELS = [GEMINI_MODEL, ...(process.env.GEMINI_FALLBACK_MODELS || 'gemini-flash-latest,gemini-flash-lite-latest').split(',').map((m) => m.trim()).filter(Boolean)]
+  .filter((m, i, a) => a.indexOf(m) === i);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function callGeminiModel(model, parts) {
+  const url = `${GEMINI_BASE}/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   const send = async (withConfig) => {
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), AI_TIMEOUT_MS);
@@ -201,7 +205,7 @@ async function callGemini(parts) {
       if (withConfig) {
         body.generationConfig = { responseMimeType: 'application/json', temperature: 0.2 };
         // 2.5 Flash "thinks" before answering, which can take 30s+ on a simple photo: switch that off for speed
-        if (/2\.5-flash/.test(GEMINI_MODEL)) body.generationConfig.thinkingConfig = { thinkingBudget: 0 };
+        if (/2\.5-flash/.test(model)) body.generationConfig.thinkingConfig = { thinkingBudget: 0 };
       }
       return await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': GEMINI_KEY }, body: JSON.stringify(body), signal: ctl.signal });
     } finally { clearTimeout(timer); }
@@ -211,13 +215,31 @@ async function callGemini(parts) {
   if (!res.ok) {
     let detail = '';
     try { const e = await res.json(); detail = (e.error && (e.error.message || e.error.status)) || ''; } catch {}
-    throw new Error(`Gemini HTTP ${res.status}${detail ? ': ' + String(detail).slice(0, 240) : ''} [model: ${GEMINI_MODEL}]`);
+    const err = new Error(`Gemini HTTP ${res.status}${detail ? ': ' + String(detail).slice(0, 240) : ''} [model: ${model}]`);
+    err.status = res.status;
+    throw err;
   }
   const j = await res.json();
   const text = ((j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts) || []).map((p) => p.text || '').join('');
   const m = text.match(/\{[\s\S]*\}/);
-  if (!m) throw new Error('Gemini returned no JSON');
+  if (!m) throw new Error(`Gemini returned no JSON [model: ${model}]`);
   return JSON.parse(m[0]);
+}
+async function callGemini(parts) {
+  let lastErr;
+  for (const model of GEMINI_MODELS) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try { return await callGeminiModel(model, parts); }
+      catch (e) {
+        lastErr = e;
+        const busy = [429, 500, 502, 503, 504].includes(e.status);
+        console.warn(`Gemini ${model} attempt ${attempt + 1} failed: ${e.name === 'AbortError' ? 'timed out' : e.message}`);
+        if (busy && attempt === 0) { await sleep(1500); continue; } // one quick retry on the same model
+        break; // timeout, 404, auth or repeated busy: move on to the next model
+      }
+    }
+  }
+  throw lastErr;
 }
 
 const PHOTO_PROMPT = `You help a Philippine barangay triage citizen reports of public infrastructure problems from one photo.
