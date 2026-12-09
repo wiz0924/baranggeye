@@ -57,6 +57,7 @@ model name from Google AI Studio (default: `gemini-3.8-flash`).
   residents' Verify/Dispute vote stays in charge.
 - **Cost control:** results are cached by photo hash (the same photo is never sent twice), photos are shrunk in the
   browser before upload, and each resident gets 40 AI calls per hour (`AI_LIMIT_PER_HOUR`).
+- **Busy-model protection:** a busy Gemini model (503/429) is retried once, then the app falls back to `GEMINI_FALLBACK_MODELS`.
 - **Failure-safe:** if Gemini is down, rate-limited or answers badly, the form shows a friendly note and keeps working.
 - Server-side, AI results are matched to a report by the photo's hash, so a client can't fake AI fields.
 
@@ -83,5 +84,19 @@ model name from Google AI Studio (default: `gemini-3.8-flash`).
 - Only residents report, upvote and verify. Only LGU/admin update tickets.
 
 ## Stack
-Node 22.13+ (built-in SQLite), Express, vanilla JS, Leaflet + OpenStreetMap, Google Gemini API (`generateContent`).
+Node 22.13+, Express, SQLite via libSQL (local file, or Turso when configured), vanilla JS, Leaflet + OpenStreetMap, Google Gemini API through the official `@google/genai` SDK (system instructions, Temperature 0.2 / Top-P 0.95 / Top-K 40, JSON response schema, safety settings, streaming).
 Data lives in `baranggeye.db`, photos in `uploads/` (set `DATA_DIR` to store them elsewhere).
+
+## Keeping your data (Turso)
+
+By default the app saves everything (accounts, reports, photos) in `baranggeye.db` next to `server.js`. That is fine on your own
+computer, but free hosts such as Render's free plan wipe their disk every time the service sleeps or redeploys. To keep data there,
+use a free Turso database (hosted SQLite):
+
+1. Sign up at https://turso.tech and create a database (pick a region near your host, e.g. Singapore).
+2. Copy the database URL (`libsql://...turso.io`) and create an auth token for it.
+3. Add two environment variables on your host (or in `.env` locally): `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`
+   (`DATABASE_URL` / `DATABASE_TOKEN` also work).
+4. Restart. The tables are created automatically on first start, and photos are stored in the database too.
+
+Without those two variables the app keeps using the local file, so nothing changes for local development.
