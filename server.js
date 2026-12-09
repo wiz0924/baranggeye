@@ -134,9 +134,35 @@ const SAFETY = [HarmCategory.HARM_CATEGORY_HARASSMENT, HarmCategory.HARM_CATEGOR
   .map((category) => ({ category, threshold: HarmBlockThreshold.BLOCK_MEDIUM_AND_ABOVE }));
 const ai = AI_ENABLED ? new GoogleGenAI({ apiKey: GEMINI_KEY, httpOptions: { baseUrl: GEMINI_BASE } }) : null;
 
-// When a model is busy (503/429/5xx), retry it once, then fall back to the next model in GEMINI_FALLBACK_MODELS.
-const GEMINI_MODELS = [GEMINI_MODEL, ...(process.env.GEMINI_FALLBACK_MODELS || 'gemini-flash-latest,gemini-flash-lite-latest').split(',').map((m) => m.trim()).filter(Boolean)]
-  .filter((m, i, a) => a.indexOf(m) === i);
+// When a model is busy (503/429/5xx), retry it once, then fall back to other Flash models.
+// Fallbacks are discovered from the API itself (models that really support generateContent for THIS key),
+// so a wrong model name can never break the fallback. Set GEMINI_FALLBACK_MODELS to force your own list.
+const ENV_FALLBACKS = (process.env.GEMINI_FALLBACK_MODELS || '').split(',').map((m) => m.trim()).filter(Boolean);
+const STATIC_FALLBACKS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+let modelCache = { at: 0, list: null };
+async function discoverModels() {
+  if (modelCache.list && Date.now() - modelCache.at < 3600000) return modelCache.list;
+  let found = [];
+  try {
+    const pager = await ai.models.list({ config: { pageSize: 100 } });
+    for await (const m of pager) {
+      const name = String(m.name || '').replace(/^models\//, '');
+      const acts = m.supportedActions || [];
+      if (/^gemini-.*flash/.test(name) && (!acts.length || acts.includes('generateContent')) && !/tts|image|live|audio|embed|thinking|preview-\d{2}-\d{2}|exp/.test(name)) found.push(name);
+    }
+  } catch (e) { console.warn('Gemini model list failed:', String(e.message).slice(0, 160)); }
+  // stable, newest first; lite (cheaper, less busy) last
+  found.sort((a, b) => (/lite/.test(a) - /lite/.test(b)) || b.localeCompare(a, undefined, { numeric: true }));
+  modelCache = { at: Date.now(), list: found };
+  if (found.length) console.log('Gemini fallback candidates:', found.slice(0, 6).join(', '));
+  return found;
+}
+async function modelOrder() {
+  const found = await discoverModels();
+  // a name from the env var is only trusted if the API really lists it; the discovered models always follow
+  const rest = [...ENV_FALLBACKS.filter((m) => !found.length || found.includes(m)), ...found, ...STATIC_FALLBACKS];
+  return [GEMINI_MODEL, ...rest].filter((m, i, a) => a.indexOf(m) === i).slice(0, 5);
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const isAbort = (e) => e && (e.name === 'AbortError' || /abort/i.test(String(e.message)));
 
@@ -180,7 +206,7 @@ async function callGeminiModel(model, parts, task, onChunk) {
 // opts.onChunk: stream text as it arrives | opts.onReset: called when an attempt is abandoned so the UI can clear partial text
 async function callGemini(parts, task, opts = {}) {
   let lastErr;
-  for (const model of GEMINI_MODELS) {
+  for (const model of await modelOrder()) {
     for (let attempt = 0; attempt < 2; attempt++) {
       try { return await callGeminiModel(model, parts, task, opts.onChunk); }
       catch (e) {

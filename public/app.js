@@ -493,7 +493,7 @@ function viewReport() {
   function renderAi(state) {
     if (!aiStatus.enabled || !state) { aiBox.hidden = true; return; }
     aiBox.hidden = false; aiBox.className = 'aibox';
-    if (state.loading) { aiBox.innerHTML = '🤖 <b>Checking your photo…</b> <span class="muted">(this takes a few seconds)</span>'; return; }
+    if (state.loading) { aiBox.innerHTML = '<span class="spinner" aria-hidden="true"></span> <b>Checking your photo…</b> <span class="muted">(this takes a few seconds)</span>'; return; }
     if (state.error) { aiBox.innerHTML = `🤖 ${esc(state.error)}`; return; }
     if (state.category === 'none') {
       aiBox.className = 'aibox warnbox';
@@ -512,6 +512,31 @@ function viewReport() {
     if (!catEl.value && CAT[ai.category]) catEl.value = ai.category;
     if (!descEl.value.trim() && ai.summary) descEl.value = ai.summary;
   }
+  // Streams the model's answer (newline-delimited JSON events) and shows it live, then returns the final structured result.
+  async function streamAnalyze(fd, seq) {
+    const res = await fetch('/api/ai/analyze-photo-stream', { method: 'POST', headers: { Authorization: 'Bearer ' + session.token }, body: fd });
+    if (res.status === 401) { logout(true); throw new Error('Please log in again.'); }
+    if (!res.ok || !res.body) throw new Error('The AI check is unavailable right now. You can fill in the details yourself.');
+    const reader = res.body.getReader(), dec = new TextDecoder();
+    let buf = '', live = '', final = null;
+    const showLive = () => { if (seq === aiSeq && live) aiBox.innerHTML = `🤖 <b>AI is reading your photo…</b><pre class="stream">${esc(live)}</pre>`; };
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1);
+        if (!line) continue;
+        let ev; try { ev = JSON.parse(line); } catch { continue; }
+        if (ev.type === 'chunk') { live += ev.text; showLive(); }
+        else if (ev.type === 'reset') live = '';
+        else if (ev.type === 'result' || ev.type === 'error') final = ev;
+      }
+    }
+    if (!final) throw new Error('The AI check was interrupted. You can fill in the details yourself.');
+    return final;
+  }
   photoEl.onchange = () => {
     const file = photoEl.files[0];
     photoBlob = null; ai = null; aiSeq++; renderAi(null); prev.hidden = true;
@@ -524,7 +549,7 @@ function viewReport() {
         const seq = ++aiSeq; renderAi({ loading: true });
         try {
           const fd = new FormData(); fd.set('photo', photoBlob, 'photo.jpg');
-          const d = await api('/ai/analyze-photo', { method: 'POST', form: fd });
+          const d = await streamAnalyze(fd, seq);
           if (seq !== aiSeq) return;
           if (d.error) renderAi({ error: d.error });
           else if (d.enabled) { ai = d; applyAi(); renderAi(ai); }
