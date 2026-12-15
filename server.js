@@ -283,6 +283,15 @@ async function analyzePhoto(buf, mime, opts) {
   return out;
 }
 
+// ---- report history: one row per status change, staff action, AI check or community vote ----
+const STATUS_LABEL = { reported: 'Reported', in_progress: 'In Progress', pending_verification: 'Fixed, awaiting Resibo Verify', resolved: 'Resolved' };
+async function logEvent(reportId, actor, type, detail) {
+  try {
+    await db.prepare('INSERT INTO report_events (report_id, actor_id, actor_role, type, detail) VALUES (?,?,?,?,?)')
+      .run(reportId, actor ? actor.id : null, actor ? actor.role : 'system', type, String(detail).slice(0, 600));
+  } catch (e) { console.error('history log failed:', e.message); }
+}
+
 // Runs in the background after the LGU saves an "after" photo; the verdict shows up on the ticket when ready.
 function runFixCheck(id, beforeFile, afterFile, category) {
   if (!AI_ENABLED) return;
@@ -294,6 +303,7 @@ function runFixCheck(id, beforeFile, afterFile, category) {
       const verdict = ['fixed', 'not_fixed', 'different_location', 'unclear'].includes(o.verdict) ? o.verdict : 'unclear';
       await db.prepare('UPDATE reports SET ai_fix_verdict=?, ai_fix_confidence=?, ai_fix_note=? WHERE id=? AND after_photo=?')
         .run(verdict, clamp01(o.confidence), String(o.note || '').slice(0, 200), id, afterFile);
+      await logEvent(id, null, 'ai_fix', `AI before/after check: ${verdict.replace('_', ' ')} (${Math.round(clamp01(o.confidence) * 100)}% sure)`);
     } catch (e) { console.error('AI fix check failed:', e.message); }
   })();
 }
@@ -355,6 +365,15 @@ async function init() {
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     PRIMARY KEY (report_id, user_id)
   );
+  CREATE TABLE IF NOT EXISTS report_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    report_id INTEGER NOT NULL REFERENCES reports(id),
+    actor_id INTEGER,
+    actor_role TEXT NOT NULL DEFAULT 'system',
+    type TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
   CREATE TABLE IF NOT EXISTS photos (
     name TEXT PRIMARY KEY,
     mime TEXT NOT NULL,
@@ -366,7 +385,7 @@ async function init() {
   {
     const have = new Set((await db.prepare('PRAGMA table_info(reports)').all()).map((c) => c.name));
     for (const [col, type] of [['ai_category', 'TEXT'], ['ai_severity', 'TEXT'], ['ai_confidence', 'REAL'], ['ai_summary', 'TEXT'],
-      ['ai_fix_verdict', 'TEXT'], ['ai_fix_confidence', 'REAL'], ['ai_fix_note', 'TEXT']]) {
+      ['ai_fix_verdict', 'TEXT'], ['ai_fix_confidence', 'REAL'], ['ai_fix_note', 'TEXT'], ['anonymous', 'INTEGER NOT NULL DEFAULT 0']]) {
       if (!have.has(col)) await db.exec(`ALTER TABLE reports ADD COLUMN ${col} ${type}`);
     }
     if (!new Set((await db.prepare('PRAGMA table_info(users)').all()).map((c) => c.name)).has('barangay')) await db.exec('ALTER TABLE users ADD COLUMN barangay TEXT');
@@ -374,6 +393,9 @@ async function init() {
     await db.exec("CREATE TABLE IF NOT EXISTS ai_cache (key TEXT PRIMARY KEY, result TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')))");
   }
   
+  // reports made before the history feature get a first "reported" entry
+  await db.exec("INSERT INTO report_events (report_id, actor_id, actor_role, type, detail, created_at) SELECT r.id, r.user_id, 'resident', 'reported', 'Report submitted', r.created_at FROM reports r WHERE NOT EXISTS (SELECT 1 FROM report_events e WHERE e.report_id = r.id)");
+
   // Seed a default admin (the one who approves LGU accounts)
   const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'admin@baranggeye.local';
   const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'iloveais123';
@@ -514,7 +536,7 @@ app.post('/api/me/barangay', requireAuth('lgu'), wrap(async (req, res) => {
 }));
 
 // ---------- reports ----------
-async function shapeReports(rows, uid) {
+async function shapeReports(rows, uid, viewer) {
   if (!rows.length) return [];
   const ids = rows.map((r) => r.id);
   const ph = ids.map(() => '?').join(',');
@@ -527,10 +549,13 @@ async function shapeReports(rows, uid) {
   const ups = Object.fromEntries(upRows.map((r) => [r.report_id, r.c]));
   const myUps = new Set(myUpRows.map((r) => r.report_id));
   const myVotes = Object.fromEntries(myVoteRows.map((r) => [r.report_id, r.vote]));
+  const staff = !!viewer && (viewer.role === 'lgu' || viewer.role === 'admin');
   return rows.map((r) => {
     const v = vts.filter((x) => x.report_id === r.id);
+    const hide = r.anonymous && !staff && !(viewer && viewer.id === r.user_id); // anonymous: only the owner and staff see the name
     return {
       ...r,
+      ...(hide ? { reporter: 'Anonymous', user_id: null } : {}),
       upvotes: ups[r.id] || 0,
       verifies: (v.find((x) => x.vote === 'verify') || {}).c || 0,
       disputes: (v.find((x) => x.vote === 'dispute') || {}).c || 0,
@@ -544,24 +569,29 @@ const REPORT_SELECT = 'SELECT r.*, u.name AS reporter FROM reports r JOIN users 
 
 app.get('/api/reports', optionalAuth, wrap(async (req, res) => {
   const rows = await db.prepare(`${REPORT_SELECT} ORDER BY r.created_at DESC`).all();
-  res.json({ reports: await shapeReports(rows, req.user && req.user.id) });
+  res.json({ reports: await shapeReports(rows, req.user && req.user.id, req.user) });
 }));
 
 app.get('/api/reports/:id', optionalAuth, wrap(async (req, res) => {
   const row = await db.prepare(`${REPORT_SELECT} WHERE r.id = ?`).get(req.params.id);
   if (!row) return res.status(404).json({ error: 'Report not found.' });
-  const report = (await shapeReports([row], req.user && req.user.id))[0];
-  report.votes = await db.prepare('SELECT v.vote, v.note, v.created_at, u.name FROM votes v JOIN users u ON u.id = v.user_id WHERE v.report_id = ? ORDER BY v.created_at DESC').all(row.id);
+  const report = (await shapeReports([row], req.user && req.user.id, req.user))[0];
+  const hideName = (id) => row.anonymous && id === row.user_id && !(req.user && (req.user.id === row.user_id || req.user.role === 'lgu' || req.user.role === 'admin'));
+  report.votes = (await db.prepare('SELECT v.user_id, v.vote, v.note, v.created_at, u.name FROM votes v JOIN users u ON u.id = v.user_id WHERE v.report_id = ? ORDER BY v.created_at DESC').all(row.id))
+    .map(({ user_id, name, ...v }) => ({ ...v, name: hideName(user_id) ? 'Anonymous' : name }));
+  report.events = (await db.prepare('SELECT e.id, e.actor_id, e.actor_role, e.type, e.detail, e.created_at, u.name FROM report_events e LEFT JOIN users u ON u.id = e.actor_id WHERE e.report_id = ? ORDER BY e.id').all(row.id))
+    .map((e) => ({ type: e.type, detail: e.detail, role: e.actor_role, created_at: e.created_at, actor: e.actor_id ? (hideName(e.actor_id) ? 'Anonymous' : e.name) : null }));
   res.json({ report });
 }));
 
 app.get('/api/my/reports', requireAuth(), wrap(async (req, res) => {
   const rows = await db.prepare(`${REPORT_SELECT} WHERE r.user_id = ? ORDER BY r.created_at DESC`).all(req.user.id);
-  res.json({ reports: await shapeReports(rows, req.user.id) });
+  res.json({ reports: await shapeReports(rows, req.user.id, req.user) });
 }));
 
 app.post('/api/reports', requireAuth('resident'), upload.single('photo'), wrap(async (req, res) => {
   const { category, description, lat, lng, address } = req.body || {};
+  const anonymous = ['1', 'true', 'on'].includes(String((req.body || {}).anonymous)) ? 1 : 0;
   const la = parseFloat(lat), ln = parseFloat(lng);
   if (!CATEGORIES.includes(category)) return res.status(400).json({ error: 'Pick a category.' });
   if (!Number.isFinite(la) || !Number.isFinite(ln)) return res.status(400).json({ error: 'Drop a pin on the map.' });
@@ -571,9 +601,10 @@ app.post('/api/reports', requireAuth('resident'), upload.single('photo'), wrap(a
   try { ai = await cacheGet('photo:' + sha(req.file.buffer)); } catch {}
   const photoName = await savePhoto(req.file);
   const info = await db
-    .prepare('INSERT INTO reports (user_id, category, description, lat, lng, address, photo, barangay, ai_category, ai_severity, ai_confidence, ai_summary) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+    .prepare('INSERT INTO reports (user_id, category, description, lat, lng, address, photo, barangay, ai_category, ai_severity, ai_confidence, ai_summary, anonymous) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
     .run(req.user.id, category, String(description || '').slice(0, 1000), la, ln, String(address || '').slice(0, 200), photoName, locateBarangay(la, ln), // auto-assigned to that barangay's LGU
-      ai ? ai.category : null, ai ? ai.severity : null, ai ? ai.confidence : null, ai ? ai.summary : null);
+      ai ? ai.category : null, ai ? ai.severity : null, ai ? ai.confidence : null, ai ? ai.summary : null, anonymous);
+  await logEvent(info.lastInsertRowid, req.user, 'reported', anonymous ? 'Report submitted anonymously' : 'Report submitted');
   res.json({ id: info.lastInsertRowid, barangay: locateBarangay(la, ln) });
 }));
 
@@ -600,16 +631,19 @@ app.post('/api/reports/:id/vote', requireAuth('resident'), wrap(async (req, res)
 
   const count = async (v) => (await db.prepare('SELECT COUNT(*) c FROM votes WHERE report_id = ? AND vote = ?').get(rep.id, v)).c;
   const verifies = await count('verify'), disputes = await count('dispute');
+  await logEvent(rep.id, req.user, 'vote', (vote === 'verify' ? 'Verified the fix' : 'Disputed the fix') + (note ? `: "${String(note).slice(0, 200)}"` : ''));
   let status = rep.status;
   if (verifies >= VERIFY_THRESHOLD) {
     status = 'resolved';
     await db.prepare("UPDATE reports SET status='resolved', resolved_at=datetime('now'), updated_at=datetime('now') WHERE id=?").run(rep.id);
+    await logEvent(rep.id, null, 'resolved', `Closed after ${verifies} community verifications`);
   } else if (disputes >= DISPUTE_THRESHOLD) {
     // community rejected the fix: back to In Progress, votes cleared for the next attempt
     status = 'in_progress';
     await db.prepare("UPDATE reports SET status='in_progress', lgu_notes = lgu_notes || ?, updated_at=datetime('now') WHERE id=?")
       .run('\n[Fix disputed by the community — reopened]', rep.id);
     await db.prepare('DELETE FROM votes WHERE report_id = ?').run(rep.id);
+    await logEvent(rep.id, null, 'reopened', `Reopened after ${disputes} community disputes`);
   }
   res.json({ status, verifies: status === 'in_progress' ? 0 : verifies, disputes: status === 'in_progress' ? 0 : disputes });
 }));
@@ -769,7 +803,7 @@ app.get('/api/lgu/reports', requireAuth('lgu', 'admin'), wrap(async (req, res) =
   if (STATUSES.includes(status)) { cond.push('r.status = ?'); par.push(status); }
   if (sc.bgy) { cond.push('r.barangay = ?'); par.push(sc.bgy); }
   const rows = await db.prepare(`${REPORT_SELECT}${cond.length ? ' WHERE ' + cond.join(' AND ') : ''}`).all(...par);
-  const shaped = (await shapeReports(rows, req.user.id)).map((r) => ({ ...r, can_edit: canEdit(req.user, r) }))
+  const shaped = (await shapeReports(rows, req.user.id, req.user)).map((r) => ({ ...r, can_edit: canEdit(req.user, r) }))
     .sort((a, b) => b.upvotes - a.upvotes || b.created_at.localeCompare(a.created_at));
   res.json({ reports: shaped, barangay: sc.bgy, own_barangay: sc.own });
 }));
@@ -788,6 +822,10 @@ app.patch('/api/lgu/reports/:id', requireAuth('lgu', 'admin'), upload.single('af
   if (newStatus === 'pending_verification' && !afterPhoto) return res.status(400).json({ error: 'Upload an "after" photo before marking it fixed.' });
   await db.prepare("UPDATE reports SET status=?, department=?, lgu_notes=?, after_photo=?, updated_at=datetime('now') WHERE id=?")
     .run(newStatus, department !== undefined ? String(department).slice(0, 80) : rep.department, notes !== undefined ? String(notes).slice(0, 1000) : rep.lgu_notes, afterPhoto, rep.id);
+  if (newStatus !== rep.status) await logEvent(rep.id, req.user, 'status', `Status: ${STATUS_LABEL[rep.status]} → ${STATUS_LABEL[newStatus]}`);
+  if (department !== undefined && String(department).slice(0, 80) !== rep.department) await logEvent(rep.id, req.user, 'department', String(department).trim() ? `Assigned to ${String(department).slice(0, 80)}` : 'Department cleared');
+  if (notes !== undefined && String(notes).slice(0, 1000) !== rep.lgu_notes) await logEvent(rep.id, req.user, 'notes', 'LGU notes updated');
+  if (req.file) await logEvent(rep.id, req.user, 'after_photo', 'Uploaded an "after" photo');
   if (newStatus !== 'pending_verification') await db.prepare('DELETE FROM votes WHERE report_id = ?').run(rep.id);
   if (req.file) { // new after photo: clear the old AI verdict and ask the AI to compare before vs after
     await db.prepare('UPDATE reports SET ai_fix_verdict=NULL, ai_fix_confidence=NULL, ai_fix_note=NULL WHERE id=?').run(rep.id);

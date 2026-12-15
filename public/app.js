@@ -440,12 +440,12 @@ async function showDetail(id) {
     <span class="badge ${r.status}">${STATUS[r.status]}</span> ${sevTag(r)}
     ${photosHtml}${fixCheckHtml(r, 'resident')}
     <p>${esc(r.description) || '<span class="muted">No description.</span>'}</p>
-    <p class="muted">📍 ${esc(r.address) || r.lat.toFixed(5) + ', ' + r.lng.toFixed(5)}<br>${r.barangay ? 'Barangay ' + esc(r.barangay) + '<br>' : ''}Reported by ${esc(r.reporter)} · ${when(r.created_at)}
+    <p class="muted">📍 ${esc(r.address) || r.lat.toFixed(5) + ', ' + r.lng.toFixed(5)}<br>${r.barangay ? 'Barangay ' + esc(r.barangay) + '<br>' : ''}Reported by ${reporterText(r)} · ${when(r.created_at)}
       ${r.department ? `<br>Department: ${esc(r.department)}` : ''}</p>
     ${r.lgu_notes ? `<div class="tile" style="background:var(--soft);padding:12px 14px;border-radius:16px"><b>LGU notes</b><br>${esc(r.lgu_notes).replace(/\n/g, '<br>')}</div>` : ''}
     <p><button class="btn secondary small upv" id="upv" ${isRes ? '' : 'disabled'}>▲ <span id="upc">${r.upvotes}</span> ${r.my_upvote ? 'Upvoted' : 'Upvote'}</button>
       ${isRes ? '' : '<span class="muted"> Log in as a resident to upvote.</span>'}</p>
-    ${verifyHtml}`;
+    ${verifyHtml}${historyHtml(r)}`;
   box.hidden = false;
   box.querySelector('[data-close]').onclick = (ev) => { ev.stopPropagation(); box.hidden = true; };
   if (isRes) document.getElementById('upv').onclick = async () => {
@@ -476,6 +476,7 @@ function viewReport() {
       <div id="aibox" class="aibox" hidden></div>
       <div id="dup"></div>
       <div><label>Description</label><textarea name="description" id="desc" placeholder="What's wrong? Any landmarks?"></textarea></div>
+      <label class="check"><input type="checkbox" name="anonymous"> <span>Report anonymously <span class="muted">(other residents can't see your name; barangay staff still can)</span></span></label>
       <div class="error" id="err"></div>
       <button class="btn">Submit report</button></form>`);
   map = L.map('pickmap').setView(MANDAUE, 15);
@@ -619,6 +620,19 @@ function viewReport() {
   };
 }
 
+/* ---------- reporter name + history timeline (shared by the map panel and the ticket page) ---------- */
+function reporterText(r) {
+  if (!r.anonymous) return esc(r.reporter);
+  return r.reporter === 'Anonymous' ? 'Anonymous' : esc(r.reporter) + ' <span class="muted">🔒 anonymous to the public</span>';
+}
+const EV_ICON = { reported: '📝', status: '🔄', department: '🏢', notes: '💬', after_photo: '📷', ai_fix: '🤖', vote: '🗳️', resolved: '✅', reopened: '↩️' };
+function historyHtml(r) {
+  const ev = r.events || [];
+  if (!ev.length) return '';
+  return `<h2 style="margin-top:18px">History</h2><ol class="timeline">${ev.map((e) => `<li><span class="ti">${EV_ICON[e.type] || '•'}</span>
+    <div><div>${esc(e.detail)}</div><div class="muted tmeta">${e.actor ? esc(e.actor) + (e.role === 'lgu' ? ' · LGU' : e.role === 'admin' ? ' · Admin' : '') : e.type === 'ai_fix' ? 'AI' : 'System'} · ${when(e.created_at)}</div></div></li>`).join('')}</ol>`;
+}
+
 /* ---------- ticket rows (one list, colour-coded) ---------- */
 function ticketRow(r) {
   return `<div class="trow ${r.status}" data-open="${r.id}"><img src="${photoUrl(r.photo)}" alt="">
@@ -687,9 +701,9 @@ async function viewTicket({ id }) {
     <div class="tile"><div class="photos"><figure><figcaption>Reported photo</figcaption><img src="${photoUrl(r.photo)}"></figure>
       ${r.after_photo ? `<figure><figcaption>After photo</figcaption><img src="${photoUrl(r.after_photo)}"></figure>` : ''}</div>
       <p>${esc(r.description) || '<span class="muted">No description.</span>'}</p>
-      <div class="muted">📍 ${esc(r.address) || r.lat.toFixed(5) + ', ' + r.lng.toFixed(5)}<br>${bgyTag(r)} · Reported by ${esc(r.reporter)} · ${when(r.created_at)} · ▲ ${r.upvotes} upvotes</div>
+      <div class="muted">📍 ${esc(r.address) || r.lat.toFixed(5) + ', ' + r.lng.toFixed(5)}<br>${bgyTag(r)} · Reported by ${reporterText(r)} · ${when(r.created_at)} · ▲ ${r.upvotes} upvotes</div>
       ${photoAiHtml(r)}${fixCheckHtml(r, 'staff')}
-      ${monitor}</div>
+      ${monitor}${historyHtml(r)}</div>
     ${closed ? '<div class="tile t-blue"><h2>Closed ✓</h2><p>This ticket was verified by the community and is closed.</p></div>'
       : !editable ? `<div class="tile t-blue"><h2>View only</h2><p>${r.barangay ? `This report belongs to <b>Barangay ${esc(r.barangay)}</b>. Only that barangay's LGU can update it.` : 'This pin is outside Mandaue City. Only an admin can update it.'}</p>
         <p class="muted">Status: ${STATUS[r.status]}${r.department ? ' · ' + esc(r.department) : ''}</p>${r.lgu_notes ? `<p>${esc(r.lgu_notes).replace(/\n/g, '<br>')}</p>` : ''}</div>`

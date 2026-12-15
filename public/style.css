@@ -280,3 +280,10 @@ th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line
 .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid #cfe0fb; border-top-color: #2f6fe0; border-radius: 50%; vertical-align: -2px; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .aibox pre.stream { margin: 6px 0 0; padding: 8px 10px; background: rgba(255,255,255,.7); border-radius: 12px; font: .78rem/1.4 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; max-height: 8.5em; overflow: auto; }
+
+.check { display: flex; gap: 8px; align-items: flex-start; font-weight: 400; font-size: .92rem; cursor: pointer; }
+.check input { width: auto; margin-top: 3px; }
+.timeline { list-style: none; margin: 8px 0 0; padding: 0; border-left: 2px solid var(--soft, #e6e6e6); }
+.timeline li { display: flex; gap: 10px; padding: 6px 0 6px 12px; position: relative; font-size: .92rem; }
+.timeline .ti { flex: none; width: 22px; text-align: center; }
+.timeline .tmeta { font-size: .8rem; }
