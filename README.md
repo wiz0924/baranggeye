@@ -15,10 +15,10 @@ Open http://localhost:3000
 |---|---|---|
 | Resident (sample) | `sample@baranggeye.local` | `sample123` |
 | LGU (Barangay Banilad) | `lgu@baranggeye.local` | `lgu123` |
-| Admin | `admin@baranggeye.local` | `admin123` |
+| Admin | `admin@baranggeye.local` | `iloveais123` |
 
-The login page has "Use" buttons that fill these in. Remove that box and change the admin password
-(`ADMIN_EMAIL` / `ADMIN_PASSWORD` env vars) before any real deployment.
+The login page no longer lists these accounts. The admin password is set by the `ADMIN_PASSWORD` env var
+(default `iloveais123`); change it before any real deployment.
 LGU staff sign up with the LGU option, **pick their barangay**, and can't log in until the admin approves them under **Approvals**.
 
 ## AI in BaranggEye (for the AIS requirement)

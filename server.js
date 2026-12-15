@@ -376,12 +376,17 @@ async function init() {
   
   // Seed a default admin (the one who approves LGU accounts)
   const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'admin@baranggeye.local';
-  const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'admin123';
+  const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'iloveais123';
   if (!await db.prepare('SELECT 1 FROM users WHERE email = ?').get(ADMIN_EMAIL)) {
     await db.prepare(
       "INSERT INTO users (name, email, phone, password_hash, role, approved) VALUES (?,?,?,?, 'admin', 1)"
     ).run('Barangay Admin', ADMIN_EMAIL, '0000000000', bcrypt.hashSync(ADMIN_PASSWORD, 10));
-    console.log(`Seeded admin account: ${ADMIN_EMAIL} / ${ADMIN_PASSWORD}`);
+    console.log(`Seeded admin account: ${ADMIN_EMAIL}`);
+  } else {
+    // keep an existing admin in step with ADMIN_PASSWORD (there is no change-password screen)
+    const cur = await db.prepare('SELECT id, password_hash FROM users WHERE email = ?').get(ADMIN_EMAIL);
+    if (cur && !bcrypt.compareSync(ADMIN_PASSWORD, cur.password_hash))
+      await db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(bcrypt.hashSync(ADMIN_PASSWORD, 10), cur.id);
   }
   
   // Sample resident account for demos

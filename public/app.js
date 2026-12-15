@@ -228,11 +228,7 @@ function viewLogin() {
     <div><label>Password</label><input name="password" type="password" required autocomplete="current-password"></div>
     <div class="error" id="err"></div>
     <button class="btn">Log in</button>
-    <p class="muted">No account? <a href="#" data-nav="signup" data-push>Sign up</a></p></form>
-    <div class="tile t-blue demo"><b>Demo accounts</b>
-      <div class="row"><span>Resident · sample@baranggeye.local / sample123</span><button type="button" class="btn small" data-fill="sample@baranggeye.local|sample123">Use</button></div>
-      <div class="row"><span>LGU (Banilad) · lgu@baranggeye.local / lgu123</span><button type="button" class="btn small" data-fill="lgu@baranggeye.local|lgu123">Use</button></div>
-      <div class="row"><span>Admin · admin@baranggeye.local / admin123</span><button type="button" class="btn small" data-fill="admin@baranggeye.local|admin123">Use</button></div></div>`, 'narrow');
+    <p class="muted">No account? <a href="#" data-nav="signup" data-push>Sign up</a></p></form>`, 'narrow');
   document.getElementById('f').onsubmit = async (e) => {
     e.preventDefault();
     try {
